@@ -148,8 +148,8 @@ impl Drop for Offscreen {
 impl Offscreen {
     fn new(web: webkit2gtk::WebView) -> Rc<Self> {
         let window = gtk::OffscreenWindow::new();
-        // Without an alpha visual and with the theme's window background, the transparent page shows Adwaita's light
-        // gray instead of the editor behind it, as the transparent iframe does upstream.
+        // An alpha visual and no theme background, so the transparent page shows the editor behind it, as the
+        // transparent iframe does upstream; otherwise it shows Adwaita's light gray.
         if let Some(visual) = WidgetExt::screen(&window).and_then(|screen| screen.rgba_visual()) {
             window.set_visual(Some(&visual));
         }

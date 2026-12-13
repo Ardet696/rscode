@@ -220,6 +220,9 @@ fn main() -> anyhow::Result<()> {
     if launch::send_to_running_instance(&socket, &args, &working_dir) {
         return Ok(());
     }
+    // Before `launch::listen` starts the first other thread; a value from the login shell (apply_shell_env) still wins.
+    #[cfg(target_os = "linux")]
+    force_shared_memory_webview_buffers();
     let launches = launch::listen(&socket);
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
@@ -240,8 +243,6 @@ fn main() -> anyhow::Result<()> {
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
-    #[cfg(target_os = "linux")]
-    force_shared_memory_webview_buffers();
     // main.ts: `--export-default-keybindings [folder]`, a folder relative to the working directory, else `<appRoot>/doc`.
     // keybindingsExport.contribution.ts ignores it on a stable build.
     let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
@@ -938,11 +939,25 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
 /// (webview/linux.rs), so the web process must hand frames over in shared memory, which GTK paints with cairo.
 #[cfg(target_os = "linux")]
 fn force_shared_memory_webview_buffers() {
-    const KEY: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
-    if std::env::var_os(KEY).is_none() {
-        // SAFETY: the host and the UI start later; the one other thread, `launch` (launch::listen), reads no environment variable.
-        unsafe { std::env::set_var(KEY, "1") };
+    if std::env::var_os(FORCED_WEBKIT_ENV).is_none() {
+        // SAFETY: no other thread exists yet; `launch::listen` starts the first one after this call.
+        unsafe { std::env::set_var(FORCED_WEBKIT_ENV, "1") };
+        FORCED_WEBKIT_ENV_SET.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+const FORCED_WEBKIT_ENV: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+static FORCED_WEBKIT_ENV_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Variables only RSCode's own webviews need: terminals, tasks and the extension host do not inherit them, as they do
+/// not in upstream, so a WebKitGTK app started from them keeps DMA-BUF. A value the user set is not one of them.
+pub(crate) fn app_only_env(key: &str) -> bool {
+    key == FORCED_WEBKIT_ENV && FORCED_WEBKIT_ENV_SET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `app_only_env`'s variables that this process holds, for the extension host to drop.
+pub(crate) fn app_only_env_keys() -> Vec<&'static str> {
+    [FORCED_WEBKIT_ENV].into_iter().filter(|key| app_only_env(key)).collect()
 }
 
 /// shellEnv.ts `getResolvedShellEnv` skips Windows: the process environment stays as it is.
