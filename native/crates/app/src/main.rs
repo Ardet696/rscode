@@ -240,6 +240,8 @@ fn main() -> anyhow::Result<()> {
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
+    #[cfg(target_os = "linux")]
+    force_shared_memory_webview_buffers();
     // main.ts: `--export-default-keybindings [folder]`, a folder relative to the working directory, else `<appRoot>/doc`.
     // keybindingsExport.contribution.ts ignores it on a stable build.
     let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
@@ -928,6 +930,18 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
             Some(message)
         }
         None => None,
+    }
+}
+
+/// WebKitGTK 2.54 imports a DMA-BUF frame through a GL context made on the view's GDK window, and aborts the process
+/// (`g_error`) when that fails. A webview lives in a `gtk::OffscreenWindow`, whose GDK window has no GL
+/// (webview/linux.rs), so the web process must hand frames over in shared memory, which GTK paints with cairo.
+#[cfg(target_os = "linux")]
+fn force_shared_memory_webview_buffers() {
+    const KEY: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+    if std::env::var_os(KEY).is_none() {
+        // SAFETY: the host and the UI start later; the one other thread, `launch` (launch::listen), reads no environment variable.
+        unsafe { std::env::set_var(KEY, "1") };
     }
 }
 
