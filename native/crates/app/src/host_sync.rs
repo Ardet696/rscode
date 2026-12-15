@@ -1092,7 +1092,7 @@ mod tests {
         let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: Some(&workspace) };
         let init = init_data(&paths, &extensions, "1.147.0");
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../out-exthost/bootstrap-exthost.js");
-        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Bun, entry: &entry, extra_env: vec![], removed_env: vec![], extra_args: vec![], inbox: Default::default() }, &init).unwrap();
+        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Bun, entry: &entry, extra_env: vec![], extra_args: vec![], inbox: Default::default() }, &init).unwrap();
         let mut session = Session::new(host);
         session.start(&extensions, Some(workspace_data(&init, &workspace))).unwrap();
 

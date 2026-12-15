@@ -59,7 +59,7 @@ pub fn supported() -> bool {
 /// desktop with `WAYLAND_DISPLAY` unset still offers GTK `wayland-0`), so message boxes can be transient for GPUI's
 /// window (`gpui_x_window`).
 fn init_gtk() -> bool {
-    if !gtk::is_initialized() && gpui::guess_compositor() == "X11" {
+    if !gtk::is_initialized() && crate::guess_compositor() == "X11" {
         gdk::set_allowed_backends("x11");
     }
     gtk::init().is_ok()
@@ -148,8 +148,8 @@ impl Drop for Offscreen {
 impl Offscreen {
     fn new(web: webkit2gtk::WebView) -> Rc<Self> {
         let window = gtk::OffscreenWindow::new();
-        // An alpha visual and no theme background, so the transparent page shows the editor behind it, as the
-        // transparent iframe does upstream; otherwise it shows Adwaita's light gray.
+        // An alpha visual and no theme background let the editor show through the transparent page, as through
+        // upstream's transparent iframe; without them GTK paints Adwaita's light gray behind the page.
         if let Some(visual) = WidgetExt::screen(&window).and_then(|screen| screen.rgba_visual()) {
             window.set_visual(Some(&visual));
         }
@@ -275,7 +275,7 @@ impl Offscreen {
             cx.stop_propagation();
             // GDK's smooth deltas count lines down and right; WebKitGTK scrolls 40 pixels per line.
             let (x, y) = match event.delta {
-                ScrollDelta::Lines(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
+                ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
                 ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
             };
             view.send_scroll(event.position - origin, x, y, event.modifiers);

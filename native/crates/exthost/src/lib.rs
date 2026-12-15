@@ -198,8 +198,6 @@ pub struct HostOptions<'a> {
     /// out-exthost/bootstrap-exthost.js
     pub entry: &'a Path,
     pub extra_env: Vec<(String, String)>,
-    /// Variables of this process the host does not inherit.
-    pub removed_env: Vec<&'static str>,
     pub extra_args: Vec<String>,
     pub inbox: Inbox,
 }
@@ -227,9 +225,6 @@ impl ExtensionHost {
             // Bun uploads crash reports to bun.report unless DO_NOT_TRACK is set; the port sends nothing.
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
-        for key in options.removed_env {
-            command.env_remove(key);
-        }
         hide_console(&mut command);
         let child = command.spawn()?;
 

@@ -216,7 +216,7 @@ fn run_extension_host(
                 Some(port) => (Runtime::Node, host_debug.node_args(port)),
                 None => (runtime, Vec::new()),
             };
-            ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env.into_iter().chain(files::unc::utility_process_env()).collect(), removed_env: crate::app_only_env_keys(), extra_args, inbox }, &init)?
+            ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env.into_iter().chain(files::unc::utility_process_env()).collect(), extra_args, inbox }, &init)?
         }
         #[cfg(test)]
         HostProcess::Silent(opened) => {

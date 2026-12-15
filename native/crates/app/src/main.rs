@@ -142,6 +142,23 @@ mod workspace_trust;
 #[cfg(target_os = "linux")]
 mod x11;
 
+/// The display server GPUI's Linux platform picks before it connects: Wayland, then X11, else headless
+/// (gpui_platform_linux `current_platform` and `select_backend`), as gpui's `guess_compositor` did before gpui-fast dropped it.
+#[cfg(target_os = "linux")]
+pub(crate) fn guess_compositor() -> &'static str {
+    let environment = gpui::GraphicalEnvironment::detect();
+    let is_set = |value: &Option<std::ffi::OsString>| value.as_ref().is_some_and(|value| !value.is_empty());
+    if std::env::var_os("GPUI_HEADLESS").is_some() {
+        "headless"
+    } else if is_set(&environment.wayland_display) {
+        "Wayland"
+    } else if is_set(&environment.x11_display) {
+        "X11"
+    } else {
+        "headless"
+    }
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -220,9 +237,6 @@ fn main() -> anyhow::Result<()> {
     if launch::send_to_running_instance(&socket, &args, &working_dir) {
         return Ok(());
     }
-    // Before `launch::listen` starts the first other thread; a value from the login shell (apply_shell_env) still wins.
-    #[cfg(target_os = "linux")]
-    force_shared_memory_webview_buffers();
     let launches = launch::listen(&socket);
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
@@ -243,6 +257,8 @@ fn main() -> anyhow::Result<()> {
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
+    #[cfg(target_os = "linux")]
+    use_shared_memory_webview_frames();
     // main.ts: `--export-default-keybindings [folder]`, a folder relative to the working directory, else `<appRoot>/doc`.
     // keybindingsExport.contribution.ts ignores it on a stable build.
     let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
@@ -274,7 +290,9 @@ fn main() -> anyhow::Result<()> {
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
-    let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
+    // Read once: a change of argv.json needs a restart, as upstream.
+    let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
+    let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
@@ -554,7 +572,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
-        cx.open_window(options, |window, cx| {
+        cx.open_window_sync(options, |window, cx| {
             perf::mark("code/willStartWorkbench");
             cx.new(|cx| {
                 let languages = Languages::new(&extensions);
@@ -587,7 +605,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_policies(cx);
                 workbench.start_file_watcher(cx);
                 workbench.start_keybindings_watcher(cx);
-                workbench.start_system_wide_keybindings(window, cx);
+                workbench.start_system_wide_keybindings(cx);
                 workbench.register_update_actions(window, cx);
                 workbench.set_command_palette_menu(command_palette::menu(&extensions));
                 workbench.menus.extend(menus::extension_menus(&extensions));
@@ -934,30 +952,17 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     }
 }
 
-/// WebKitGTK 2.54 imports a DMA-BUF frame through a GL context made on the view's GDK window, and aborts the process
-/// (`g_error`) when that fails. A webview lives in a `gtk::OffscreenWindow`, whose GDK window has no GL
-/// (webview/linux.rs), so the web process must hand frames over in shared memory, which GTK paints with cairo.
+/// Each Linux webview paints in a GtkOffscreenWindow, which has no GL. WebKitGTK's default DMA-BUF frames make the
+/// view ask GDK for a GL context on that window, and GDK's `g_error` aborts the editor (rscode#327, #369, #494).
+/// Shared-memory frames are drawn with cairo, the surface `pump_gtk` reads back; the web process keeps its GPU.
+/// Set before GTK starts, unless the user set it.
 #[cfg(target_os = "linux")]
-fn force_shared_memory_webview_buffers() {
-    if std::env::var_os(FORCED_WEBKIT_ENV).is_none() {
-        // SAFETY: no other thread exists yet; `launch::listen` starts the first one after this call.
-        unsafe { std::env::set_var(FORCED_WEBKIT_ENV, "1") };
-        FORCED_WEBKIT_ENV_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+fn use_shared_memory_webview_frames() {
+    const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+    if std::env::var_os(FORCE_SHM).is_none() {
+        // SAFETY: as in `apply_shell_env`: the host and the UI start later; the `launch` thread reads no environment variable.
+        unsafe { std::env::set_var(FORCE_SHM, "1") };
     }
-}
-
-const FORCED_WEBKIT_ENV: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
-static FORCED_WEBKIT_ENV_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Variables only RSCode's own webviews need: terminals, tasks and the extension host do not inherit them, as they do
-/// not in upstream, so a WebKitGTK app started from them keeps DMA-BUF. A value the user set is not one of them.
-pub(crate) fn app_only_env(key: &str) -> bool {
-    key == FORCED_WEBKIT_ENV && FORCED_WEBKIT_ENV_SET.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// `app_only_env`'s variables that this process holds, for the extension host to drop.
-pub(crate) fn app_only_env_keys() -> Vec<&'static str> {
-    [FORCED_WEBKIT_ENV].into_iter().filter(|key| app_only_env(key)).collect()
 }
 
 /// shellEnv.ts `getResolvedShellEnv` skips Windows: the process environment stays as it is.
